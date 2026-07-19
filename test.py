@@ -44,5 +44,5 @@ if __name__ == '__main__':
         send_media_key_event(reset)
         time.sleep(3)
 
-    for keycode in keycodes:
-        press_and_release_key(keycode)
+    # for keycode in keycodes:
+    #     press_and_release_key(keycode)

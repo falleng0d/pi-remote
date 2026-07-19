@@ -67,6 +67,45 @@ class KarabinerJsonHelperTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported HID usage page'):
             client.send_key(1, 4, 1)
 
+    def test_datagram_send_retries_on_enobufs_then_succeeds(self):
+        client = helper.KarabinerDatagramHIDClient.__new__(helper.KarabinerDatagramHIDClient)
+        client._write_lock = helper.threading.Lock()
+
+        class FakeSocket:
+            def __init__(self):
+                self.attempts = 0
+                self.sent = []
+
+            def send(self, data):
+                self.attempts += 1
+                if self.attempts < 3:
+                    raise OSError(helper.errno.ENOBUFS, 'No buffer space available')
+                self.sent.append(data)
+
+        fake = FakeSocket()
+        client._socket = fake
+        original_sleep = helper.time.sleep
+        helper.time.sleep = lambda _seconds: None
+        try:
+            client._send_datagram(b'payload')
+        finally:
+            helper.time.sleep = original_sleep
+
+        self.assertEqual(fake.attempts, 3)
+        self.assertEqual(fake.sent, [b'payload'])
+
+    def test_datagram_send_reraises_non_enobufs_error(self):
+        client = helper.KarabinerDatagramHIDClient.__new__(helper.KarabinerDatagramHIDClient)
+        client._write_lock = helper.threading.Lock()
+
+        class FakeSocket:
+            def send(self, data):
+                raise OSError(helper.errno.EPIPE, 'Broken pipe')
+
+        client._socket = FakeSocket()
+        with self.assertRaises(OSError):
+            client._send_datagram(b'payload')
+
     def test_connect_socket_retries_when_socket_is_not_ready(self):
         attempts = []
 
@@ -88,6 +127,34 @@ class KarabinerJsonHelperTest(unittest.TestCase):
         helper.time.sleep = lambda _seconds: None
         try:
             connection = helper.connect_socket('/missing-then-ready.sock')
+        finally:
+            helper.socket.socket = original_socket
+            helper.time.sleep = original_sleep
+
+        self.assertTrue(attempts[0].closed)
+        self.assertIs(connection, attempts[1])
+
+    def test_connect_socket_retries_enobufs(self):
+        attempts = []
+
+        class FakeSocket:
+            def __init__(self):
+                self.closed = False
+                attempts.append(self)
+
+            def connect(self, socket_path):
+                if len(attempts) == 1:
+                    raise OSError(helper.errno.ENOBUFS, 'No buffer space available')
+
+            def close(self):
+                self.closed = True
+
+        original_socket = helper.socket.socket
+        original_sleep = helper.time.sleep
+        helper.socket.socket = lambda *_args: FakeSocket()
+        helper.time.sleep = lambda _seconds: None
+        try:
+            connection = helper.connect_socket('/transient-enobufs.sock')
         finally:
             helper.socket.socket = original_socket
             helper.time.sleep = original_sleep

@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import logging
+import signal
 from concurrent import futures
 
 import grpc
@@ -6,6 +9,9 @@ import grpc
 import execute
 import input_pb2_grpc
 from config_service import ConfigService
+from input_backend import InputBackend
+from input_backend import KarabinerBackend
+from input_backend import UsbGadgetBackend
 from input_service import HidKeyboardService
 from input_service import HidMouseService
 from input_service import InputService
@@ -35,6 +41,42 @@ def _noop(*args, **kwargs):
     pass
 
 
+def _raise_keyboard_interrupt(*_args):
+    raise KeyboardInterrupt
+
+
+def build_backend(config_service: ConfigService, logger: logging.Logger) -> InputBackend:
+    if config_service.output_backend == 'karabiner':
+        logger.info('Using Karabiner input backend')
+        return KarabinerBackend(
+            helper_command=config_service.karabiner_helper_command,
+            logger=logger,
+            device_hash=config_service.karabiner_device_hash,
+        )
+    logger.info('Using USB gadget input backend')
+    return UsbGadgetBackend(
+        keyboard_path=config_service.keyboard_path,
+        mouse_path=config_service.mouse_path,
+        media_path=config_service.media_path,
+        logger=logger,
+    )
+
+
+def server_address(
+    host: str | None,
+    port: int | None,
+    output_backend: str | None,
+    karabiner_allow_remote: bool | None,
+) -> str:
+    host = host or '0.0.0.0'
+    port = port or 9036
+    if output_backend == 'karabiner' and not karabiner_allow_remote:
+        host = '127.0.0.1'
+    elif host == '0.0.0.0':
+        host = '[::]'
+    return f'{host}:{port}'
+
+
 if __name__ == '__main__':
     logger = logging.getLogger(__name__)
     logger.setLevel(logging.INFO)
@@ -47,15 +89,16 @@ if __name__ == '__main__':
 
     config_service = ConfigService(logger=logging.getLogger(__name__))
 
+    backend = build_backend(config_service, logging.getLogger(__name__))
+
     hid_service = HidKeyboardService(
-        keyboard_path='/dev/null',
-        media_path='/dev/null',
+        backend=backend,
         logger=logging.getLogger(__name__),
     )
 
     mouse_hid_service = HidMouseService(
         config_service=config_service,
-        mouse_path='/dev/null',
+        backend=backend,
         logger=logging.getLogger(__name__),
     )
 
@@ -65,10 +108,6 @@ if __name__ == '__main__':
         config_service=config_service,
         logger=logging.getLogger(__name__),
     )
-
-    hid_service.keyboard_path = config_service.keyboard_path
-    hid_service.media_path = config_service.media_path
-    mouse_hid_service.mouse_path = config_service.mouse_path
 
     if config_service.is_debug:
         root_logger.setLevel(logging.DEBUG)
@@ -86,21 +125,31 @@ if __name__ == '__main__':
         server,
     )
 
-    host = config_service.host
-    if config_service.host == '0.0.0.0':
-        host = '[::]'
-
-    address = f'{host}:{config_service.port}'
+    address = server_address(
+        host=config_service.host,
+        port=config_service.port,
+        output_backend=config_service.output_backend,
+        karabiner_allow_remote=config_service.karabiner_allow_remote,
+    )
     logger.info(f'Starting server on {address}')
 
     server.add_insecure_port(address)
     server.start()
 
+    # LaunchDaemon shutdown sends SIGTERM; treat it like Ctrl-C so cleanup runs.
+    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:
+        pass
+    finally:
         logger.info('Shutting down server')
-        hid_service.unpress_all_keys()
-        server.stop(0)
-        thread_pool.shutdown()
+        server.stop(0).wait()
+        thread_pool.shutdown(wait=True)
+        try:
+            hid_service.unpress_all_keys()
+        except Exception:  # pylint: disable=broad-except
+            logger.warning('Failed to release keys during shutdown', exc_info=True)
+        backend.close()
         logger.info('Server stopped')

@@ -6,6 +6,7 @@ service InputMethods {
     rpc PressHotkey(Hotkey) returns (Response);
     rpc PressMouseKey(MouseKey) returns (Response);
     rpc MoveMouse(MouseMove) returns (Response);
+    rpc ScrollMouse(MouseScroll) returns (Response);
     rpc Ping(Empty) returns (Response);
 
     // Configuration
@@ -60,6 +61,13 @@ message MouseMove {
     float x = 1;
     float y = 2;
     bool relative = 3;
+}
+
+message MouseScroll {
+    // Horizontal wheel steps in [-127, 127]. Positive values scroll right.
+    int32 delta_x = 1;
+    // Vertical wheel steps in [-127, 127]. Positive values scroll down.
+    int32 delta_y = 2;
 }
 
 message Response {

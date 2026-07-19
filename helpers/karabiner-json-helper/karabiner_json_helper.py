@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import socket
@@ -37,6 +38,10 @@ CONNECT_RETRY_INTERVAL_SECONDS = 0.2
 LOCAL_DATAGRAM_USER_DATA = 1
 LOCAL_DATAGRAM_HEARTBEAT = 0
 LOCAL_DATAGRAM_HEARTBEAT_DEADLINE_MS = 5000
+# macOS reports ENOBUFS when the datagram service's socket buffer is momentarily
+# full. It is transient, so retry with a short bounded backoff instead of exiting.
+DATAGRAM_SEND_MAX_ATTEMPTS = 20
+DATAGRAM_SEND_BACKOFF_SECONDS = 0.01
 
 
 class MessageType(IntEnum):
@@ -149,6 +154,11 @@ def connect_socket(socket_path: str) -> socket.socket:
         except (FileNotFoundError, ConnectionRefusedError):
             connection.close()
             if time.monotonic() >= deadline:
+                raise
+            time.sleep(CONNECT_RETRY_INTERVAL_SECONDS)
+        except OSError as error:
+            connection.close()
+            if error.errno != errno.ENOBUFS or time.monotonic() >= deadline:
                 raise
             time.sleep(CONNECT_RETRY_INTERVAL_SECONDS)
         except Exception:
@@ -425,7 +435,15 @@ class KarabinerDatagramHIDClient:
 
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         connection.bind(self._client_socket_path)
-        connection.connect(self._socket_path)
+        for attempt in range(DATAGRAM_SEND_MAX_ATTEMPTS):
+            try:
+                connection.connect(self._socket_path)
+                break
+            except OSError as error:
+                if error.errno != errno.ENOBUFS or attempt == DATAGRAM_SEND_MAX_ATTEMPTS - 1:
+                    connection.close()
+                    raise
+                time.sleep(DATAGRAM_SEND_BACKOFF_SECONDS * (attempt + 1))
         self._socket = connection
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()
@@ -462,22 +480,28 @@ class KarabinerDatagramHIDClient:
         if self._client_socket_path:
             Path(self._client_socket_path).unlink(missing_ok=True)
 
-    def _send_request(self, request_type: DatagramRequestType, payload: bytes = b'') -> None:
+    def _send_datagram(self, data: bytes) -> None:
         if self._socket is None:
             raise RuntimeError('Karabiner socket is not connected')
-        request = (
-            bytes([LOCAL_DATAGRAM_USER_DATA])
-            + datagram_request_payload(request_type, payload)
-        )
         with self._write_lock:
-            self._socket.send(request)
+            for attempt in range(DATAGRAM_SEND_MAX_ATTEMPTS):
+                try:
+                    self._socket.send(data)
+                    return
+                except OSError as error:
+                    if error.errno != errno.ENOBUFS or attempt == DATAGRAM_SEND_MAX_ATTEMPTS - 1:
+                        raise
+                    time.sleep(DATAGRAM_SEND_BACKOFF_SECONDS * (attempt + 1))
+
+    def _send_request(self, request_type: DatagramRequestType, payload: bytes = b'') -> None:
+        self._send_datagram(
+            bytes([LOCAL_DATAGRAM_USER_DATA]) + datagram_request_payload(request_type, payload)
+        )
 
     def _send_heartbeat(self) -> None:
-        if self._socket is None:
-            raise RuntimeError('Karabiner socket is not connected')
-        heartbeat = struct.pack('<BI', LOCAL_DATAGRAM_HEARTBEAT, LOCAL_DATAGRAM_HEARTBEAT_DEADLINE_MS)
-        with self._write_lock:
-            self._socket.send(heartbeat)
+        self._send_datagram(
+            struct.pack('<BI', LOCAL_DATAGRAM_HEARTBEAT, LOCAL_DATAGRAM_HEARTBEAT_DEADLINE_MS)
+        )
 
     def _read_loop(self) -> None:
         while not self._closed.is_set() and self._socket is not None:

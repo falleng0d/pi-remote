@@ -3,8 +3,11 @@ import logging
 import multiprocessing
 import shlex
 import subprocess
+import threading
 from typing import NoReturn
 from collections.abc import Iterable
+
+import execute
 
 
 KEYBOARD_PAGE = 0x07
@@ -78,15 +81,19 @@ class UsbGadgetBackend(InputBackend):
         vertical_wheel: int,
         horizontal_wheel: int,
     ) -> None:
-        self._write_to_hid(
-            self.mouse_path,
-            (
-                buttons,
-                x & 0xFF,
-                y & 0xFF,
-                vertical_wheel & 0xFF,
-                horizontal_wheel & 0xFF,
+        execute.with_timeout_t(
+            self._write_to_hid,
+            args=(
+                self.mouse_path,
+                (
+                    buttons,
+                    x & 0xFF,
+                    y & 0xFF,
+                    vertical_wheel & 0xFF,
+                    horizontal_wheel & 0xFF,
+                ),
             ),
+            timeout_in_seconds=0.005,
         )
 
     def close(self) -> None:
@@ -104,18 +111,42 @@ class KarabinerBackend(InputBackend):
             raise ValueError('karabiner_helper_command must be set')
 
         self._logger = logger
+        self._helper_command = helper_command
         self._device_hash = device_hash
-        self._process = subprocess.Popen(
-            shlex.split(helper_command),
+        # gRPC serves requests from a thread pool; serialize all helper access so
+        # concurrent key/mouse events cannot interleave writes or races a restart.
+        self._lock = threading.RLock()
+        self._keys_down: set[int] = set()
+        self._modifiers_down = 0
+        self._consumer_down = 0
+        self._mouse_buttons = 0
+        self._closed = False
+        self._process = self._spawn()
+
+    def _spawn(self) -> subprocess.Popen:
+        return subprocess.Popen(
+            shlex.split(self._helper_command),
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
-        self._keys_down: set[int] = set()
-        self._modifiers_down = 0
-        self._consumer_down = 0
 
     def _send(self, message: dict[str, object]) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('Karabiner backend is closed')
+            try:
+                self._write_message(message)
+            except RuntimeError as first_error:
+                # The helper died (e.g. it gave up after persistent ENOBUFS).
+                # Restart it, replay currently-held state, then retry once.
+                self._logger.warning(
+                    'Karabiner helper failed (%s); restarting and replaying state', first_error
+                )
+                self._restart()
+                self._write_message(message)
+
+    def _write_message(self, message: dict[str, object]) -> None:
         stdin = self._process.stdin
         if stdin is None or self._process.poll() is not None:
             self._raise_helper_not_running()
@@ -126,58 +157,95 @@ class KarabinerBackend(InputBackend):
         except BrokenPipeError:
             self._raise_helper_not_running()
 
+    def _restart(self) -> None:
+        self._close_process()
+        self._process = self._spawn()
+        for bit in range(8):
+            if self._modifiers_down & (1 << bit):
+                self._write_message(self._key_message(KEYBOARD_PAGE, 0xE0 + bit, 1))
+        for key in self._keys_down:
+            self._write_message(self._key_message(KEYBOARD_PAGE, key, 1))
+        if self._consumer_down:
+            self._write_message(self._key_message(CONSUMER_PAGE, self._consumer_down, 1))
+        if self._mouse_buttons:
+            self._write_message(
+                {
+                    'type': 'mouse',
+                    'buttons': self._mouse_buttons,
+                    'x': 0,
+                    'y': 0,
+                    'vertical_wheel': 0,
+                    'horizontal_wheel': 0,
+                    'device_hash': self._device_hash,
+                }
+            )
+
+    def _close_process(self) -> None:
+        if self._process.stdin is not None:
+            try:
+                self._process.stdin.close()
+            except OSError:
+                pass
+        self._process.terminate()
+        try:
+            self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+
     def _raise_helper_not_running(self) -> NoReturn:
         detail = self._process.stderr.read().strip() if self._process.stderr else ''
         if detail:
             raise RuntimeError(f'Karabiner helper is not running: {detail}')
         raise RuntimeError('Karabiner helper is not running')
 
+    def _key_message(self, page: int, code: int, value: int) -> dict[str, object]:
+        return {
+            'type': 'key',
+            'page': page,
+            'code': code,
+            'value': value,
+            'device_hash': self._device_hash,
+        }
+
     def _send_key_event(self, page: int, code: int, value: int) -> None:
-        self._send(
-            {
-                'type': 'key',
-                'page': page,
-                'code': code,
-                'value': value,
-                'device_hash': self._device_hash,
-            }
-        )
+        self._send(self._key_message(page, code, value))
 
     def _set_consumer_key(self, usage: int, value: int) -> None:
         self._send_key_event(CONSUMER_PAGE, usage, value)
 
     def send_keyboard_report(self, modifiers: int, keys: tuple[int, ...]) -> None:
-        previous_keys = self._keys_down
-        next_keys = {key for key in keys if key}
+        with self._lock:
+            previous_keys = self._keys_down
+            next_keys = {key for key in keys if key}
+            previous_modifiers = self._modifiers_down
 
-        changed_modifiers = self._modifiers_down ^ modifiers
-        for bit in range(8):
-            modifier = 1 << bit
-            if changed_modifiers & modifier:
-                self._send_key_event(
-                    KEYBOARD_PAGE,
-                    0xE0 + bit,
-                    1 if modifiers & modifier else 0,
-                )
+            self._modifiers_down = modifiers
+            self._keys_down = next_keys
 
-        for key in previous_keys - next_keys:
-            self._send_key_event(KEYBOARD_PAGE, key, 0)
-        for key in next_keys - previous_keys:
-            self._send_key_event(KEYBOARD_PAGE, key, 1)
+            changed_modifiers = previous_modifiers ^ modifiers
+            for bit in range(8):
+                modifier = 1 << bit
+                if changed_modifiers & modifier:
+                    self._send_key_event(
+                        KEYBOARD_PAGE,
+                        0xE0 + bit,
+                        1 if modifiers & modifier else 0,
+                    )
 
-        self._modifiers_down = modifiers
-        self._keys_down = next_keys
+            for key in previous_keys - next_keys:
+                self._send_key_event(KEYBOARD_PAGE, key, 0)
+            for key in next_keys - previous_keys:
+                self._send_key_event(KEYBOARD_PAGE, key, 1)
 
     def send_consumer_report(self, usage: int) -> None:
-        if self._consumer_down and self._consumer_down != usage:
-            self._set_consumer_key(self._consumer_down, 0)
-            self._consumer_down = 0
-        if usage and usage != self._consumer_down:
-            self._set_consumer_key(usage, 1)
+        with self._lock:
+            previous_usage = self._consumer_down
             self._consumer_down = usage
-        elif not usage and self._consumer_down:
-            self._set_consumer_key(self._consumer_down, 0)
-            self._consumer_down = 0
+
+            if previous_usage and previous_usage != usage:
+                self._set_consumer_key(previous_usage, 0)
+            if usage and usage != previous_usage:
+                self._set_consumer_key(usage, 1)
 
     def send_mouse_report(
         self,
@@ -187,19 +255,29 @@ class KarabinerBackend(InputBackend):
         vertical_wheel: int,
         horizontal_wheel: int,
     ) -> None:
-        self._send(
-            {
-                'type': 'mouse',
-                'buttons': buttons,
-                'x': x,
-                'y': y,
-                'vertical_wheel': vertical_wheel,
-                'horizontal_wheel': horizontal_wheel,
-                'device_hash': self._device_hash,
-            }
-        )
+        with self._lock:
+            self._mouse_buttons = buttons
+            self._send(
+                {
+                    'type': 'mouse',
+                    'buttons': buttons,
+                    'x': x,
+                    'y': y,
+                    'vertical_wheel': vertical_wheel,
+                    'horizontal_wheel': horizontal_wheel,
+                    'device_hash': self._device_hash,
+                }
+            )
 
     def close(self) -> None:
-        if self._process.stdin is not None:
-            self._process.stdin.close()
-        self._process.terminate()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._keys_down.clear()
+            self._modifiers_down = 0
+            self._consumer_down = 0
+            self._mouse_buttons = 0
+            # Closing stdin makes the helper release all HID state (its run loop
+            # ends and terminates the virtual devices) before we stop it.
+            self._close_process()

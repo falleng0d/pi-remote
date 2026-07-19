@@ -60,6 +60,10 @@ class ConfigService:
     _keyboard_path = '/dev/null'
     _mouse_path = '/dev/null'
     _media_path = '/dev/null'
+    _output_backend = 'usb'
+    _karabiner_helper_command = ''
+    _karabiner_device_hash = 0
+    _karabiner_allow_remote = False
 
     _key_repeat_delay = 300  # 300ms (CONSTANT)
     _key_repeat_interval = 1000 // 30  # 15hz (CONSTANT)
@@ -113,6 +117,22 @@ class ConfigService:
     def media_path(self):
         return self._media_path
 
+    @property
+    def output_backend(self):
+        return self._output_backend
+
+    @property
+    def karabiner_helper_command(self):
+        return self._karabiner_helper_command
+
+    @property
+    def karabiner_device_hash(self):
+        return self._karabiner_device_hash
+
+    @property
+    def karabiner_allow_remote(self):
+        return self._karabiner_allow_remote
+
     def _load(self):
         self._cursor_speed = self._prefs.get('cursor_speed', self._cursor_speed)
         self._cursor_acceleration = self._prefs.get(
@@ -127,6 +147,16 @@ class ConfigService:
         self._keyboard_path = self._prefs.get('keyboard_path', self._keyboard_path)
         self._mouse_path = self._prefs.get('mouse_path', self._mouse_path)
         self._media_path = self._prefs.get('media_path', self._media_path)
+        self._output_backend = self._prefs.get('output_backend', self._output_backend)
+        self._karabiner_helper_command = self._prefs.get(
+            'karabiner_helper_command', self._karabiner_helper_command
+        )
+        self._karabiner_device_hash = self._prefs.get(
+            'karabiner_device_hash', self._karabiner_device_hash
+        )
+        self._karabiner_allow_remote = self._prefs.get(
+            'karabiner_allow_remote', self._karabiner_allow_remote
+        )
 
         self._initialized = True
 
@@ -142,6 +172,10 @@ class ConfigService:
         self._prefs.set('keyboard_path', self._keyboard_path)
         self._prefs.set('mouse_path', self._mouse_path)
         self._prefs.set('media_path', self._media_path)
+        self._prefs.set('output_backend', self._output_backend)
+        self._prefs.set('karabiner_helper_command', self._karabiner_helper_command)
+        self._prefs.set('karabiner_device_hash', self._karabiner_device_hash)
+        self._prefs.set('karabiner_allow_remote', self._karabiner_allow_remote)
 
         self._prefs.save()
         
@@ -159,6 +193,7 @@ class ConfigService:
         self._logger.info('Keyboard path: %s', self._keyboard_path)
         self._logger.info('Mouse path: %s', self._mouse_path)
         self._logger.info('Media path: %s', self._media_path)
+        self._logger.info('Output backend: %s', self._output_backend)
 
     def set_cursor_speed(self, speed: float):
         if not self._initialized:

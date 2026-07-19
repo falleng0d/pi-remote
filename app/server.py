@@ -91,6 +91,18 @@ class InputMethodsService(input_pb2_grpc.InputMethodsServicer):
 
         return input_pb2.Response(message='Ok')
 
+    def ScrollMouse(
+        self,
+        request: input_pb2.MouseScroll,
+        context: grpc.ServicerContext,
+    ) -> input_pb2.Response:
+        try:
+            self.input_svc.scroll_mouse(request.delta_x, request.delta_y)
+        except ValueError as error:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+
+        return input_pb2.Response(message='Ok')
+
     def Ping(self, _, __) -> input_pb2.Response:
         return input_pb2.Response(message='Ok')
 

@@ -5,7 +5,7 @@ import warnings
 
 from app import input_pb2 as app_dot_input__pb2
 
-GRPC_GENERATED_VERSION = '1.68.1'
+GRPC_GENERATED_VERSION = '1.75.0'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -55,6 +55,11 @@ class InputMethodsStub(object):
                 request_serializer=app_dot_input__pb2.MouseMove.SerializeToString,
                 response_deserializer=app_dot_input__pb2.Response.FromString,
                 _registered_method=True)
+        self.ScrollMouse = channel.unary_unary(
+                '/InputMethods/ScrollMouse',
+                request_serializer=app_dot_input__pb2.MouseScroll.SerializeToString,
+                response_deserializer=app_dot_input__pb2.Response.FromString,
+                _registered_method=True)
         self.Ping = channel.unary_unary(
                 '/InputMethods/Ping',
                 request_serializer=app_dot_input__pb2.Empty.SerializeToString,
@@ -100,6 +105,12 @@ class InputMethodsServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ScrollMouse(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def Ping(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -140,6 +151,11 @@ def add_InputMethodsServicer_to_server(servicer, server):
             'MoveMouse': grpc.unary_unary_rpc_method_handler(
                     servicer.MoveMouse,
                     request_deserializer=app_dot_input__pb2.MouseMove.FromString,
+                    response_serializer=app_dot_input__pb2.Response.SerializeToString,
+            ),
+            'ScrollMouse': grpc.unary_unary_rpc_method_handler(
+                    servicer.ScrollMouse,
+                    request_deserializer=app_dot_input__pb2.MouseScroll.FromString,
                     response_serializer=app_dot_input__pb2.Response.SerializeToString,
             ),
             'Ping': grpc.unary_unary_rpc_method_handler(
@@ -266,6 +282,33 @@ class InputMethods(object):
             target,
             '/InputMethods/MoveMouse',
             app_dot_input__pb2.MouseMove.SerializeToString,
+            app_dot_input__pb2.Response.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ScrollMouse(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/InputMethods/ScrollMouse',
+            app_dot_input__pb2.MouseScroll.SerializeToString,
             app_dot_input__pb2.Response.FromString,
             options,
             channel_credentials,
