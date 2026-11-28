@@ -32,7 +32,6 @@ for path in (str(REPO_ROOT), str(APP_DIR)):
         sys.path.insert(0, path)
 
 import grpc
-
 from app import input_pb2
 from app import input_pb2_grpc
 from app.key import Key as InternalKey
@@ -103,7 +102,7 @@ class KarabinerGrpcIntegrationTest(unittest.TestCase):
             missing.append('macOS')
         if os.environ.get('PI_REMOTE_LIVE_KARABINER') != '1':
             missing.append('PI_REMOTE_LIVE_KARABINER=1')
-        if os.geteuid() != 0:
+        if getattr(os, 'geteuid', lambda: -1)() != 0:
             missing.append('root')
         if tk is None:
             missing.append('tkinter')
@@ -122,10 +121,10 @@ class KarabinerGrpcIntegrationTest(unittest.TestCase):
             config_path.write_text(
                 '\n'.join(
                     [
-                        "debug = False",
-                        "cursor_speed = 1.0",
-                        "cursor_acceleration = 1.0",
-                        "key_press_interval = 33",
+                        'debug = False',
+                        'cursor_speed = 1.0',
+                        'cursor_acceleration = 1.0',
+                        'key_press_interval = 33',
                         f'port = {port}',
                         "host = '127.0.0.1'",
                         "output_backend = 'karabiner'",
