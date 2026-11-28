@@ -25,6 +25,7 @@ exclude = [
     ".git",
     "third_party",
     ".venv",
+    "app/input_pb2*",
 ]
 
 # Allow autofix for all enabled rules (when `--fix`) is provided.
