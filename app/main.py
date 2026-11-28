@@ -90,6 +90,7 @@ if __name__ == '__main__':
     config_service = ConfigService(logger=logging.getLogger(__name__))
 
     backend = build_backend(config_service, logging.getLogger(__name__))
+    backend.start()
 
     hid_service = HidKeyboardService(
         backend=backend,

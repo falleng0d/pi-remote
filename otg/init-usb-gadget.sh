@@ -50,7 +50,7 @@ cd "${USB_DEVICE_DIR}"
 
 echo 0x1d6b > idVendor  # Linux Foundation
 echo 0x0104 > idProduct # Multifunction Composite Gadget
-echo 0x0100 > bcdDevice # v1.0.0
+echo 0x0101 > bcdDevice # v1.0.1
 echo 0x0200 > bcdUSB    # USB2
 
 mkdir -p "$USB_STRINGS_DIR"
@@ -108,49 +108,84 @@ fi
 mkdir -p "$USB_MOUSE_FUNCTIONS_DIR"
 echo 0 > "${USB_MOUSE_FUNCTIONS_DIR}/protocol"
 echo 0 > "${USB_MOUSE_FUNCTIONS_DIR}/subclass"
-echo 5 > "${USB_MOUSE_FUNCTIONS_DIR}/report_length"
+echo 8 > "${USB_MOUSE_FUNCTIONS_DIR}/report_length"
 # Write the report descriptor
 D=$(mktemp)
 {
-echo -ne \\x05\\x01      # USAGE_PAGE (Generic Desktop)
-echo -ne \\x09\\x02      # USAGE (Mouse)
-echo -ne \\xA1\\x01      # COLLECTION (Application)
-                         #   8-buttons
-echo -ne \\x05\\x09      #   USAGE_PAGE (Button)
-echo -ne \\x19\\x01      #   USAGE_MINIMUM (Button 1)
-echo -ne \\x29\\x08      #   USAGE_MAXIMUM (Button 8)
-echo -ne \\x15\\x00      #   LOGICAL_MINIMUM (0)
-echo -ne \\x25\\x01      #   LOGICAL_MAXIMUM (1)
-echo -ne \\x95\\x08      #   REPORT_COUNT (8)
-echo -ne \\x75\\x01      #   REPORT_SIZE (1)
-echo -ne \\x81\\x02      #   INPUT (Data,Var,Abs)
-                         #   x,y relative coordinates
-echo -ne \\x05\\x01      #   USAGE_PAGE (Generic Desktop)
-echo -ne \\x09\\x30      #   USAGE (X)
-echo -ne \\x09\\x31      #   USAGE (Y)
-echo -ne \\x15\\x81      #   LOGICAL_MINIMUM (-127)
-echo -ne \\x25\\x7F      #   LOGICAL_MAXIMUM (127)
-echo -ne \\x75\\x08      #   REPORT_SIZE (8)
-echo -ne \\x95\\x02      #   REPORT_COUNT (2)
-echo -ne \\x81\\x06      #   INPUT (Data,Var,Abs)
-                         #   vertical wheel
-echo -ne \\x09\\x38      #   USAGE (wheel)
-echo -ne \\x15\\x81      #   LOGICAL_MINIMUM (-127)
-echo -ne \\x25\\x7F      #   LOGICAL_MAXIMUM (127)
-echo -ne \\x75\\x08      #   REPORT_SIZE (8)
-echo -ne \\x95\\x01      #   REPORT_COUNT (1)
-echo -ne \\x81\\x06      #   INPUT (Data,Var,Rel)
-                         #   horizontal wheel
-echo -ne \\x05\\x0C      #   USAGE_PAGE (Consumer Devices)
-echo -ne \\x0A\\x38\\x02 #   USAGE (AC Pan)
-echo -ne \\x15\\x81      #   LOGICAL_MINIMUM (-127)
-echo -ne \\x25\\x7F      #   LOGICAL_MAXIMUM (127)
-echo -ne \\x75\\x08      #   REPORT_SIZE (8)
-echo -ne \\x95\\x01      #   REPORT_COUNT (1)
-echo -ne \\x81\\x06      #   INPUT (Data,Var,Rel)
-echo -ne \\xC0           # END_COLLECTION
+echo -ne \\x05\\x01         # USAGE_PAGE (Generic Desktop)
+echo -ne \\x09\\x02         # USAGE (Mouse)
+echo -ne \\xA1\\x01         # COLLECTION (Application)
+echo -ne \\x09\\x01         #   USAGE (Pointer)
+echo -ne \\xA1\\x00         #   COLLECTION (Physical)
+echo -ne \\x85\\x01         #     REPORT_ID (1)
+echo -ne \\x05\\x09         #     USAGE_PAGE (Button)
+echo -ne \\x19\\x01         #     USAGE_MINIMUM (Button 1)
+echo -ne \\x29\\x08         #     USAGE_MAXIMUM (Button 8)
+echo -ne \\x15\\x00         #     LOGICAL_MINIMUM (0)
+echo -ne \\x25\\x01         #     LOGICAL_MAXIMUM (1)
+echo -ne \\x95\\x08         #     REPORT_COUNT (8)
+echo -ne \\x75\\x01         #     REPORT_SIZE (1)
+echo -ne \\x81\\x02         #     INPUT (Data,Var,Abs)
+echo -ne \\x05\\x01         #     USAGE_PAGE (Generic Desktop)
+echo -ne \\x09\\x30         #     USAGE (X)
+echo -ne \\x09\\x31         #     USAGE (Y)
+echo -ne \\x15\\x81         #     LOGICAL_MINIMUM (-127)
+echo -ne \\x25\\x7F         #     LOGICAL_MAXIMUM (127)
+echo -ne \\x75\\x08         #     REPORT_SIZE (8)
+echo -ne \\x95\\x02         #     REPORT_COUNT (2)
+echo -ne \\x81\\x06         #     INPUT (Data,Var,Rel)
+echo -ne \\xA1\\x02         #     COLLECTION (Logical): vertical wheel
+echo -ne \\x85\\x02         #       REPORT_ID (2)
+echo -ne \\x09\\x48         #       USAGE (Resolution Multiplier)
+echo -ne \\x15\\x00         #       LOGICAL_MINIMUM (0)
+echo -ne \\x25\\x01         #       LOGICAL_MAXIMUM (1)
+echo -ne \\x35\\x01         #       PHYSICAL_MINIMUM (1)
+echo -ne \\x45\\x78         #       PHYSICAL_MAXIMUM (120)
+echo -ne \\x75\\x02         #       REPORT_SIZE (2)
+echo -ne \\x95\\x01         #       REPORT_COUNT (1)
+echo -ne \\xB1\\x02         #       FEATURE (Data,Var,Abs)
+echo -ne \\x85\\x01         #       REPORT_ID (1)
+echo -ne \\x35\\x00         #       PHYSICAL_MINIMUM (0)
+echo -ne \\x45\\x00         #       PHYSICAL_MAXIMUM (0)
+echo -ne \\x09\\x38         #       USAGE (Wheel)
+echo -ne \\x16\\x01\\x80    #       LOGICAL_MINIMUM (-32767)
+echo -ne \\x26\\xFF\\x7F    #       LOGICAL_MAXIMUM (32767)
+echo -ne \\x75\\x10         #       REPORT_SIZE (16)
+echo -ne \\x95\\x01         #       REPORT_COUNT (1)
+echo -ne \\x81\\x06         #       INPUT (Data,Var,Rel)
+echo -ne \\xC0              #     END_COLLECTION
+echo -ne \\xA1\\x02         #     COLLECTION (Logical): horizontal wheel
+echo -ne \\x85\\x02         #       REPORT_ID (2)
+echo -ne \\x09\\x48         #       USAGE (Resolution Multiplier)
+echo -ne \\x15\\x00         #       LOGICAL_MINIMUM (0)
+echo -ne \\x25\\x01         #       LOGICAL_MAXIMUM (1)
+echo -ne \\x35\\x01         #       PHYSICAL_MINIMUM (1)
+echo -ne \\x45\\x78         #       PHYSICAL_MAXIMUM (120)
+echo -ne \\x75\\x02         #       REPORT_SIZE (2)
+echo -ne \\x95\\x01         #       REPORT_COUNT (1)
+echo -ne \\xB1\\x02         #       FEATURE (Data,Var,Abs)
+echo -ne \\x75\\x04         #       REPORT_SIZE (4)
+echo -ne \\x95\\x01         #       REPORT_COUNT (1)
+echo -ne \\xB1\\x03         #       FEATURE (Const,Var,Abs): padding
+echo -ne \\x85\\x01         #       REPORT_ID (1)
+echo -ne \\x35\\x00         #       PHYSICAL_MINIMUM (0)
+echo -ne \\x45\\x00         #       PHYSICAL_MAXIMUM (0)
+echo -ne \\x05\\x0C         #       USAGE_PAGE (Consumer)
+echo -ne \\x0A\\x38\\x02    #       USAGE (AC Pan)
+echo -ne \\x16\\x01\\x80    #       LOGICAL_MINIMUM (-32767)
+echo -ne \\x26\\xFF\\x7F    #       LOGICAL_MAXIMUM (32767)
+echo -ne \\x75\\x10         #       REPORT_SIZE (16)
+echo -ne \\x95\\x01         #       REPORT_COUNT (1)
+echo -ne \\x81\\x06         #       INPUT (Data,Var,Rel)
+echo -ne \\xC0              #     END_COLLECTION
+echo -ne \\xC0              #   END_COLLECTION
+echo -ne \\xC0              # END_COLLECTION
 } >> "$D"
 cp "$D" "${USB_MOUSE_FUNCTIONS_DIR}/report_desc"
+# Kernel 6.1 f_hid stalls SET_REPORT (resolution multiplier) unless the OUT endpoint is off.
+if [[ -f "${USB_MOUSE_FUNCTIONS_DIR}/no_out_endpoint" ]]; then
+  echo 1 > "${USB_MOUSE_FUNCTIONS_DIR}/no_out_endpoint"
+fi
 
 # Consumer Control
 mkdir -p "$USB_CONSUMER_FUNCTIONS_DIR"

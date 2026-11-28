@@ -1,12 +1,17 @@
 import io
 import json
 import logging
+import os
+import struct
+import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import execute
-from input_backend import UsbGadgetBackend
+import input_backend
 from input_backend import KarabinerBackend
+from input_backend import UsbGadgetBackend
 
 
 class FakePipe:
@@ -99,7 +104,10 @@ class KarabinerBackendTest(unittest.TestCase):
 
         self.assertIs(captured['function'].__self__, backend)
         self.assertIs(captured['function'].__func__, UsbGadgetBackend._write_to_hid)
-        self.assertEqual(captured['args'], ('/dev/null', (1, 2, 253, 4, 251)))
+        self.assertEqual(
+            captured['args'],
+            ('/dev/null', bytes([0x01, 0x01, 0x02, 0xFD, 0x04, 0x00, 0xFB, 0xFF])),
+        )
         self.assertEqual(captured['timeout_in_seconds'], 0.005)
 
     def test_keyboard_report_sends_state_transitions(self):
@@ -242,6 +250,157 @@ class KarabinerBackendTest(unittest.TestCase):
             replayed[0],
             {'type': 'key', 'page': 7, 'code': 5, 'value': 1, 'device_hash': 0},
         )
+
+    def test_scrolls_in_whole_int8_notches(self):
+        backend = KarabinerBackend.__new__(KarabinerBackend)
+
+        self.assertEqual((1, 1), backend.scroll_units_per_notch())
+        self.assertEqual(127, backend.max_wheel_value)
+
+
+def _unpack(report: bytes) -> tuple[int, ...]:
+    return struct.unpack('<BBbbhh', report)
+
+
+class BuildMouseReportTest(unittest.TestCase):
+
+    def test_layout_is_id_buttons_xy_then_little_endian_wheel_and_pan(self):
+        report = input_backend.build_mouse_report(0x01, x=5, y=-3, wheel=-2, pan=300)
+
+        self.assertEqual(
+            bytes([0x01, 0x01, 0x05, 0xFD, 0xFE, 0xFF, 0x2C, 0x01]), report
+        )
+
+    def test_clamps_to_descriptor_ranges(self):
+        report = input_backend.build_mouse_report(
+            0, x=500, y=-500, wheel=40000, pan=-40000
+        )
+
+        self.assertEqual((1, 0, 127, -127, 32767, -32767), _unpack(report))
+
+
+class DecodeResolutionMultipliersTest(unittest.TestCase):
+
+    def test_any_enabled_field_enables_both_axes(self):
+        decode = input_backend.decode_resolution_multipliers
+        self.assertEqual((True, True), decode(bytes([0x02, 0x05])))
+        self.assertEqual((True, True), decode(bytes([0x02, 0x01])))
+        self.assertEqual((True, True), decode(bytes([0x02, 0x04])))
+        self.assertEqual((False, False), decode(bytes([0x02, 0x00])))
+        self.assertEqual((False, False), decode(bytes([0x02, 0xF0])))
+
+    def test_rejects_other_payloads(self):
+        decode = input_backend.decode_resolution_multipliers
+        self.assertIsNone(decode(bytes([0x01, 0x05])))
+        self.assertIsNone(decode(bytes([0x02])))
+        self.assertIsNone(decode(b''))
+
+
+def _usb_backend(mouse_path: str = '/dev/hidg1') -> UsbGadgetBackend:
+    return UsbGadgetBackend(
+        keyboard_path='/dev/null',
+        mouse_path=mouse_path,
+        media_path='/dev/null',
+        logger=logging.getLogger(__name__),
+    )
+
+
+class UsbGadgetResolutionMultiplierTest(unittest.TestCase):
+
+    def setUp(self):
+        self.backend = _usb_backend()
+
+    def test_starts_at_1x_with_int16_wheel(self):
+        self.assertEqual((1, 1), self.backend.scroll_units_per_notch())
+        self.assertEqual(32767, self.backend.max_wheel_value)
+
+    def test_feature_report_sets_multipliers(self):
+        self.backend.handle_feature_report(bytes([0x02, 0x05]))
+
+        self.assertEqual((True, True), self.backend.resolution_multipliers)
+        self.assertEqual((120, 120), self.backend.scroll_units_per_notch())
+
+    def test_multipliers_apply_per_axis(self):
+        self.backend.set_resolution_multipliers(True, False)
+
+        self.assertEqual((120, 1), self.backend.scroll_units_per_notch())
+
+    def test_unknown_payload_is_ignored(self):
+        self.backend.handle_feature_report(bytes([0x02, 0x01]))
+
+        self.backend.handle_feature_report(bytes([0x07, 0x00]))
+
+        self.assertEqual((True, True), self.backend.resolution_multipliers)
+
+    def test_reset_returns_to_1x(self):
+        self.backend.handle_feature_report(bytes([0x02, 0x05]))
+
+        self.backend.reset_resolution_multipliers()
+
+        self.assertEqual((False, False), self.backend.resolution_multipliers)
+        self.assertEqual((1, 1), self.backend.scroll_units_per_notch())
+
+    def test_start_skips_null_device(self):
+        backend = _usb_backend(mouse_path='/dev/null')
+
+        with patch.object(input_backend.threading, 'Thread') as thread:
+            backend.start()
+
+        thread.assert_not_called()
+
+    def test_start_launches_host_listeners(self):
+        with patch.object(input_backend.threading, 'Thread') as thread:
+            self.backend.start()
+
+        self.assertEqual(
+            ['mouse-feature-reader', 'usb-link-watcher', 'usb-host-reconnect'],
+            [call.kwargs['name'] for call in thread.call_args_list],
+        )
+
+
+class UsbLinkStateTest(unittest.TestCase):
+
+    def _state_file(self, directory: str, name: str, state: str) -> str:
+        path = os.path.join(directory, name)
+        with open(path, 'w') as state_file:
+            state_file.write(state + '\n')
+        return path
+
+    def test_configured_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._state_file(directory, 'state', 'configured')
+            self.assertTrue(input_backend._is_usb_link_configured([path]))
+
+    def test_other_states_are_not_configured(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [
+                self._state_file(directory, 'a', 'not attached'),
+                self._state_file(directory, 'b', 'suspended'),
+            ]
+            self.assertFalse(input_backend._is_usb_link_configured(paths))
+
+
+class ReconnectUsbHostTest(unittest.TestCase):
+
+    def _run(self, state: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = os.path.join(directory, 'state')
+            with open(state_path, 'w') as state_file:
+                state_file.write(state + '\n')
+            written = []
+            with patch.object(input_backend, 'UDC_STATE_GLOB', state_path), \
+                    patch.object(input_backend, 'UDC_SOFT_CONNECT_GLOB', state_path), \
+                    patch.object(input_backend, '_RECONNECT_DELAY_SECONDS', 0), \
+                    patch.object(input_backend, '_write_soft_connect',
+                                 lambda _paths, command: written.append(command)):
+                _usb_backend()._reconnect_usb_host()
+            return written
+
+    def test_reconnects_a_configured_link(self):
+        self.assertEqual(['disconnect', 'connect'], self._run('configured'))
+
+    def test_leaves_a_link_that_is_not_configured(self):
+        self.assertEqual([], self._run('not attached'))
 
 
 if __name__ == '__main__':

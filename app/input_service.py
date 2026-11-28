@@ -1,6 +1,8 @@
 import logging
+import threading
 import time
 from math import floor
+from math import hypot
 
 from button import Button
 from button import button_to_hid
@@ -8,6 +10,7 @@ from config_service import ConfigService
 from hid import keycodes
 from hid.keycodes import modifier_keycodes
 from input_backend import InputBackend
+from input_backend import clamp
 from key import ButtonActionType
 from key import HotkeyOptions
 from key import Key
@@ -133,16 +136,20 @@ class HidKeyboardService:
         self._send_media_hid_state(0)
 
 
-def _translate_vertical_wheel_delta(vertical_wheel_delta: int) -> int:
-    # a negative wheel delta number indicates upward scrolling but in HID, negative means
-    # downward scrolling.
-    return vertical_wheel_delta * -1
+PIXELS_PER_NOTCH = 40
+ACCELERATION_REFERENCE_PX = 10
+
+
+def _truncate_units(value: float) -> int:
+    # Round off float noise first so 10 x 0.1 notch adds up to a whole unit.
+    return int(round(value, 6))
 
 
 class HidMouseService:
     """Service for sending mouse input events through an input backend.
 
     Keeps track of the state of the buttons and sends the appropriate events.
+    Also keeps the fractional scroll left over between calls.
     """
 
     _backend: InputBackend
@@ -155,6 +162,10 @@ class HidMouseService:
         self._logger = logger
         self._button_state = 0
         self._config_service = config_service
+        self._scroll_lock = threading.Lock()
+        self._units_per_notch = (1, 1)
+        self._vertical_remainder = 0.0
+        self._horizontal_remainder = 0.0
 
     @property
     def acceleration(self):
@@ -164,21 +175,8 @@ class HidMouseService:
     def speed(self):
         return self._config_service.cursor_speed
 
-    def _send(
-        self,
-        relative_x: float = 0.0,
-        relative_y: float = 0.0,
-        vertical_wheel_delta: int = 0,
-        horizontal_wheel_delta: int = 0,
-    ):
-        x, y = floor(relative_x * self.speed * 5), floor(relative_y * self.speed * 5)
-        self._backend.send_mouse_report(
-            self._button_state,
-            x,
-            y,
-            _translate_vertical_wheel_delta(vertical_wheel_delta),
-            horizontal_wheel_delta,
-        )
+    def _send(self, x: int = 0, y: int = 0, wheel: int = 0, pan: int = 0):
+        self._backend.send_mouse_report(self._button_state, x, y, wheel, pan)
 
     def send_button_state(self, button: Button, action: ButtonActionType):
         """Update button state and send the mouse event."""
@@ -201,16 +199,47 @@ class HidMouseService:
 
     def send_movement(self, delta_x: float, delta_y: float):
         """Send a mouse movement event."""
-        self._send(delta_x, delta_y)
-
-    def send_scroll(self, delta_x: int, delta_y: int):
-        """Send horizontal and vertical wheel steps."""
-        if not (-127 <= delta_x <= 127 and -127 <= delta_y <= 127):
-            raise ValueError('mouse scroll deltas must be between -127 and 127')
         self._send(
-            vertical_wheel_delta=delta_y,
-            horizontal_wheel_delta=delta_x,
+            x=floor(delta_x * self.speed * 5), y=floor(delta_y * self.speed * 5)
         )
+
+    def send_scroll(self, px_x: float, px_y: float):
+        """Scroll by the pixels dragged on the client.
+
+        Positive px_y scrolls down and positive px_x scrolls right. Faster drags
+        scroll further: both axes share a gain that grows with the length of this
+        update, scaled by scroll_acceleration.
+        """
+        gain = 1 + (
+            self._config_service.scroll_acceleration
+            * hypot(px_x, px_y)
+            / ACCELERATION_REFERENCE_PX
+        )
+        notches_per_px = self._config_service.scroll_speed * gain / PIXELS_PER_NOTCH
+        units_per_notch = self._backend.scroll_units_per_notch()
+        vertical_scale, horizontal_scale = units_per_notch
+        limit = self._backend.max_wheel_value
+
+        with self._scroll_lock:
+            if units_per_notch != self._units_per_notch:
+                self._units_per_notch = units_per_notch
+                self._vertical_remainder = 0.0
+                self._horizontal_remainder = 0.0
+
+            vertical = px_y * notches_per_px * vertical_scale + self._vertical_remainder
+            horizontal = (
+                px_x * notches_per_px * horizontal_scale + self._horizontal_remainder
+            )
+
+            vertical_units = _truncate_units(vertical)
+            horizontal_units = _truncate_units(horizontal)
+            self._vertical_remainder = vertical - vertical_units
+            self._horizontal_remainder = horizontal - horizontal_units
+
+        if vertical_units or horizontal_units:
+            self._send(
+                wheel=clamp(-vertical_units, limit), pan=clamp(horizontal_units, limit)
+            )
 
     def release_all_buttons(self):
         """Release all mouse buttons."""
@@ -280,9 +309,9 @@ class InputService:
         self._logger.debug(f'Moving mouse by {delta_x}, {delta_y}')
         self._mouse_service.send_movement(delta_x, delta_y)
 
-    def scroll_mouse(self, delta_x: int, delta_y: int):
-        self._logger.debug(f'Scrolling mouse by {delta_x}, {delta_y}')
-        self._mouse_service.send_scroll(delta_x, delta_y)
+    def scroll_mouse(self, px_x: float, px_y: float):
+        self._logger.debug(f'Scrolling mouse by {px_x}, {px_y}')
+        self._mouse_service.send_scroll(px_x, px_y)
 
     def press_mouse_key(self, button: Button, action_type: ButtonActionType):
         self._logger.debug(f'Pressing mouse {action_type.name} {button.name}')

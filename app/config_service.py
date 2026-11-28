@@ -3,6 +3,7 @@ import types
 from pathlib import Path
 from typing import Any
 
+
 class NotInitializedError(Exception):
     pass
 
@@ -54,6 +55,8 @@ class ConfigService:
     _is_debug = False
     _cursor_speed = 1.0
     _cursor_acceleration = 1.0
+    _scroll_speed = 1.0
+    _scroll_acceleration = 1.0
     _key_press_interval = 33
     _host = '0.0.0.0'
     _port = 9036
@@ -80,6 +83,14 @@ class ConfigService:
     @property
     def cursor_acceleration(self):
         return self._cursor_acceleration
+
+    @property
+    def scroll_speed(self):
+        return self._scroll_speed
+
+    @property
+    def scroll_acceleration(self):
+        return self._scroll_acceleration
 
     @property
     def key_press_interval(self):
@@ -138,6 +149,10 @@ class ConfigService:
         self._cursor_acceleration = self._prefs.get(
             'cursor_acceleration', self._cursor_acceleration
         )
+        self._scroll_speed = self._prefs.get('scroll_speed', self._scroll_speed)
+        self._scroll_acceleration = self._prefs.get(
+            'scroll_acceleration', self._scroll_acceleration
+        )
         self._key_press_interval = self._prefs.get(
             'key_press_interval', self._key_press_interval
         )
@@ -165,6 +180,8 @@ class ConfigService:
     def _save(self):
         self._prefs.set('cursor_speed', self._cursor_speed)
         self._prefs.set('cursor_acceleration', self._cursor_acceleration)
+        self._prefs.set('scroll_speed', self._scroll_speed)
+        self._prefs.set('scroll_acceleration', self._scroll_acceleration)
         self._prefs.set('key_press_interval', self._key_press_interval)
         self._prefs.set('host', self._host)
         self._prefs.set('port', self._port)
@@ -189,6 +206,8 @@ class ConfigService:
         self._logger.info('Debug: %s', self._is_debug)
         self._logger.info('Cursor speed: %s', self._cursor_speed)
         self._logger.info('Cursor acceleration: %s', self._cursor_acceleration)
+        self._logger.info('Scroll speed: %s', self._scroll_speed)
+        self._logger.info('Scroll acceleration: %s', self._scroll_acceleration)
         self._logger.info('Key press interval: %s', self._key_press_interval)
         self._logger.info('Keyboard path: %s', self._keyboard_path)
         self._logger.info('Mouse path: %s', self._mouse_path)
@@ -214,6 +233,34 @@ class ConfigService:
         self._cursor_acceleration = acceleration
         
         self._save()
+
+    def set_scroll_speed(self, speed: float):
+        if not self._initialized:
+            raise NotInitializedError('Preferences not initialized!')
+        if speed < 0.1 or speed > 50:
+            raise ValueError('Scroll speed must be between 0.1 and 50')
+
+        previous = self._scroll_speed
+        self._scroll_speed = speed
+        try:
+            self._save()
+        except Exception:
+            self._scroll_speed = previous
+            raise
+
+    def set_scroll_acceleration(self, acceleration: float):
+        if not self._initialized:
+            raise NotInitializedError('Preferences not initialized!')
+        if acceleration < 0 or acceleration > 10:
+            raise ValueError('Scroll acceleration must be between 0 and 10')
+
+        previous = self._scroll_acceleration
+        self._scroll_acceleration = acceleration
+        try:
+            self._save()
+        except Exception:
+            self._scroll_acceleration = previous
+            raise
 
     def set_key_press_interval(self, interval: int):
         if not self._initialized:

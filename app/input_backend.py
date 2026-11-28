@@ -1,22 +1,100 @@
+import glob
 import json
 import logging
 import multiprocessing
+import os
 import shlex
+import struct
 import subprocess
 import threading
-from typing import NoReturn
+import time
 from collections.abc import Iterable
+from typing import NoReturn
+from typing import Optional
 
 import execute
-
 
 KEYBOARD_PAGE = 0x07
 CONSUMER_PAGE = 0x0C
 
+MOUSE_REPORT_ID = 1
+RESOLUTION_MULTIPLIER_REPORT_ID = 2
+HI_RES_UNITS_PER_NOTCH = 120
+UDC_STATE_GLOB = '/sys/class/udc/*/state'
+UDC_SOFT_CONNECT_GLOB = '/sys/class/udc/*/soft_connect'
+
+_MOUSE_REPORT_FORMAT = '<BBbbhh'
+_INT8_MAX = 127
+_INT16_MAX = 32767
+_DEVICE_RETRY_SECONDS = 2.0
+_RECONNECT_DELAY_SECONDS = 0.5
+_USB_STATE_POLL_SECONDS = 1.0
+
 _hid_lock = multiprocessing.Lock()
 
 
+def clamp(value: int, limit: int) -> int:
+    return max(-limit, min(limit, value))
+
+
+def build_mouse_report(buttons: int, x: int = 0, y: int = 0, wheel: int = 0,
+                       pan: int = 0) -> bytes:
+    """Build the 8-byte mouse input report: ID, buttons, X, Y, wheel, AC pan.
+
+    Wheel and pan are little-endian int16; positive wheel scrolls up.
+    """
+    return struct.pack(
+        _MOUSE_REPORT_FORMAT,
+        MOUSE_REPORT_ID,
+        buttons & 0xFF,
+        clamp(x, _INT8_MAX),
+        clamp(y, _INT8_MAX),
+        clamp(wheel, _INT16_MAX),
+        clamp(pan, _INT16_MAX),
+    )
+
+
+def decode_resolution_multipliers(payload: bytes) -> Optional[tuple[bool, bool]]:
+    """Decode a resolution multiplier SET_REPORT payload.
+
+    Returns (vertical_hi_res, horizontal_hi_res), or None if the payload is not a
+    resolution multiplier feature report.
+
+    Hosts enable all multipliers or none, while Windows sends one SET_REPORT per
+    collection with the other field zeroed and f_hid keeps only the latest one, so
+    any enabled field means both axes are high resolution.
+    """
+    if len(payload) < 2 or payload[0] != RESOLUTION_MULTIPLIER_REPORT_ID:
+        return None
+
+    hi_res = payload[1] & 0x0F != 0
+    return hi_res, hi_res
+
+
+def _write_soft_connect(paths: list[str], command: str):
+    for path in paths:
+        with open(path, 'w') as soft_connect:
+            soft_connect.write(command)
+
+
+def _is_usb_link_configured(state_paths: list[str]) -> bool:
+    for path in state_paths:
+        with open(path) as state_file:
+            if state_file.read().strip() == 'configured':
+                return True
+    return False
+
+
 class InputBackend:
+    max_wheel_value = _INT8_MAX
+
+    def start(self) -> None:
+        pass
+
+    def scroll_units_per_notch(self) -> tuple[int, int]:
+        """Return the wheel units per notch as (vertical, horizontal)."""
+        return 1, 1
+
     def send_keyboard_report(self, modifiers: int, keys: tuple[int, ...]) -> None:
         raise NotImplementedError
 
@@ -38,6 +116,14 @@ class InputBackend:
 
 
 class UsbGadgetBackend(InputBackend):
+    """Writes HID reports to the f_hid gadget devices.
+
+    Also tracks the scroll resolution multipliers the host enables through
+    SET_REPORT.
+    """
+
+    max_wheel_value = _INT16_MAX
+
     def __init__(
         self,
         keyboard_path: str,
@@ -49,6 +135,9 @@ class UsbGadgetBackend(InputBackend):
         self.mouse_path = mouse_path
         self.media_path = media_path
         self._logger = logger
+        self._scroll_lock = threading.Lock()
+        self._vertical_hi_res = False
+        self._horizontal_hi_res = False
 
     def _write_to_hid(self, hid_path: str, buffer: Iterable[int]) -> None:
         if self._logger.getEffectiveLevel() == logging.DEBUG:
@@ -85,16 +174,120 @@ class UsbGadgetBackend(InputBackend):
             self._write_to_hid,
             args=(
                 self.mouse_path,
-                (
-                    buttons,
-                    x & 0xFF,
-                    y & 0xFF,
-                    vertical_wheel & 0xFF,
-                    horizontal_wheel & 0xFF,
-                ),
+                build_mouse_report(buttons, x, y, vertical_wheel, horizontal_wheel),
             ),
             timeout_in_seconds=0.005,
         )
+
+    @property
+    def resolution_multipliers(self) -> tuple[bool, bool]:
+        with self._scroll_lock:
+            return self._vertical_hi_res, self._horizontal_hi_res
+
+    def scroll_units_per_notch(self) -> tuple[int, int]:
+        vertical_hi_res, horizontal_hi_res = self.resolution_multipliers
+        return (
+            HI_RES_UNITS_PER_NOTCH if vertical_hi_res else 1,
+            HI_RES_UNITS_PER_NOTCH if horizontal_hi_res else 1,
+        )
+
+    def set_resolution_multipliers(self, vertical_hi_res: bool, horizontal_hi_res: bool):
+        with self._scroll_lock:
+            if (vertical_hi_res, horizontal_hi_res) == (
+                self._vertical_hi_res,
+                self._horizontal_hi_res,
+            ):
+                return
+            self._vertical_hi_res = vertical_hi_res
+            self._horizontal_hi_res = horizontal_hi_res
+
+        self._logger.info(
+            'Scroll resolution multipliers: vertical %s, horizontal %s',
+            HI_RES_UNITS_PER_NOTCH if vertical_hi_res else 1,
+            HI_RES_UNITS_PER_NOTCH if horizontal_hi_res else 1,
+        )
+
+    def reset_resolution_multipliers(self):
+        self.set_resolution_multipliers(False, False)
+
+    def handle_feature_report(self, payload: bytes):
+        multipliers = decode_resolution_multipliers(payload)
+        if multipliers is None:
+            self._logger.debug('Ignoring HID output payload: %s', payload.hex(' '))
+            return
+        self.set_resolution_multipliers(*multipliers)
+
+    def start(self) -> None:
+        """Start the daemon threads that follow the host's multiplier settings."""
+        if self.mouse_path == '/dev/null':
+            return
+
+        threading.Thread(
+            target=self._read_feature_reports, name='mouse-feature-reader', daemon=True
+        ).start()
+        threading.Thread(
+            target=self._watch_usb_link, name='usb-link-watcher', daemon=True
+        ).start()
+        threading.Thread(
+            target=self._reconnect_usb_host, name='usb-host-reconnect', daemon=True
+        ).start()
+
+    def _reconnect_usb_host(self):
+        """Make an already connected host enumerate again.
+
+        Hosts send the multiplier SET_REPORT only during enumeration, so a server
+        started while the link is up would otherwise stay at 1x while the host
+        runs at 120x.
+        """
+        try:
+            if not _is_usb_link_configured(glob.glob(UDC_STATE_GLOB)):
+                return
+            soft_connect_paths = glob.glob(UDC_SOFT_CONNECT_GLOB)
+            if not soft_connect_paths:
+                return
+
+            time.sleep(_RECONNECT_DELAY_SECONDS)
+            self._logger.info('Reconnecting the USB host to learn its scroll resolution')
+            _write_soft_connect(soft_connect_paths, 'disconnect')
+            time.sleep(_RECONNECT_DELAY_SECONDS)
+            _write_soft_connect(soft_connect_paths, 'connect')
+        except Exception:
+            self._logger.exception('Reconnecting the USB host failed')
+
+    def _read_feature_reports(self):
+        while True:
+            try:
+                fd = os.open(self.mouse_path, os.O_RDONLY)
+            except OSError as e:
+                self._logger.warning('Cannot open %s for reading: %s', self.mouse_path, e)
+                time.sleep(_DEVICE_RETRY_SECONDS)
+                continue
+
+            try:
+                while True:
+                    payload = os.read(fd, 64)
+                    if not payload:
+                        time.sleep(_DEVICE_RETRY_SECONDS)
+                        continue
+                    self.handle_feature_report(payload)
+            except Exception:
+                self._logger.exception('Reading %s failed', self.mouse_path)
+                time.sleep(_DEVICE_RETRY_SECONDS)
+            finally:
+                os.close(fd)
+
+    def _watch_usb_link(self):
+        state_paths = glob.glob(UDC_STATE_GLOB)
+        if not state_paths:
+            return
+
+        while True:
+            try:
+                if not _is_usb_link_configured(state_paths):
+                    self.reset_resolution_multipliers()
+            except Exception:
+                self._logger.exception('Reading USB link state failed')
+            time.sleep(_USB_STATE_POLL_SECONDS)
 
     def close(self) -> None:
         pass

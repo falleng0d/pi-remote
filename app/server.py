@@ -96,10 +96,7 @@ class InputMethodsService(input_pb2_grpc.InputMethodsServicer):
         request: input_pb2.MouseScroll,
         context: grpc.ServicerContext,
     ) -> input_pb2.Response:
-        try:
-            self.input_svc.scroll_mouse(request.delta_x, request.delta_y)
-        except ValueError as error:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+        self.input_svc.scroll_mouse(request.x, request.y)
 
         return input_pb2.Response(message='Ok')
 
@@ -114,6 +111,8 @@ class InputMethodsService(input_pb2_grpc.InputMethodsServicer):
         return input_pb2.Config(
             cursor_speed=self.config_svc.cursor_speed,
             cursor_acceleration=self.config_svc.cursor_acceleration,
+            scroll_speed=self.config_svc.scroll_speed,
+            scroll_acceleration=self.config_svc.scroll_acceleration,
         )
 
     def SetConfig(
@@ -121,11 +120,20 @@ class InputMethodsService(input_pb2_grpc.InputMethodsServicer):
         request: input_pb2.Config,
         context: grpc.ServicerContext,
     ) -> input_pb2.Config:
-        if request.cursor_speed:
-            self._logger.info(f'Setting cursor speed to {request.cursor_speed}')
-            self.config_svc.set_cursor_speed(request.cursor_speed)
-        if request.cursor_acceleration:
-            self._logger.info(f'Setting cursor acceleration to {request.cursor_acceleration}')
-            self.config_svc.set_cursor_acceleration(request.cursor_acceleration)
+        setters = {
+            'cursor_speed': self.config_svc.set_cursor_speed,
+            'cursor_acceleration': self.config_svc.set_cursor_acceleration,
+            'scroll_speed': self.config_svc.set_scroll_speed,
+            'scroll_acceleration': self.config_svc.set_scroll_acceleration,
+        }
+        for field, setter in setters.items():
+            if not request.HasField(field):
+                continue
+            value = getattr(request, field)
+            self._logger.info('Setting %s to %s', field, value)
+            try:
+                setter(value)
+            except (ValueError, OSError) as e:
+                self._logger.warning('Keeping previous %s: %s', field, e)
 
         return self.GetConfig(input_pb2.Empty(), context)
