@@ -1,13 +1,14 @@
 PWD := $(shell pwd)
+PYTHON := $(firstword $(wildcard .venv/bin/python .venv/Scripts/python.exe))
 
 start:
-	PYTHONPATH=${PWD} ./.venv/bin/python app/main.py
+	PYTHONPATH=${PWD} $(PYTHON) app/main.py
 
 test:
-	PYTHONPATH=${PWD} ./.venv/bin/python test.py
+	PYTHONPATH=${PWD} $(PYTHON) test.py
 
 proto:
-	./.venv/bin/python -m grpc_tools.protoc --proto_path=. --python_out=. --pyi_out=. --grpc_python_out=. ./app/input.proto
+	$(PYTHON) -m grpc_tools.protoc --proto_path=. --python_out=. --pyi_out=. --grpc_python_out=. ./app/input.proto
 
 init-gadget:
 	sudo ./otg/init-usb-gadget.sh
