@@ -63,11 +63,10 @@ message MouseMove {
     bool relative = 3;
 }
 
+// Scroll distance in logical pixels dragged on the client; the server applies scroll_speed.
 message MouseScroll {
-    // Horizontal wheel steps in [-127, 127]. Positive values scroll right.
-    int32 delta_x = 1;
-    // Vertical wheel steps in [-127, 127]. Positive values scroll down.
-    int32 delta_y = 2;
+    float x = 1;
+    float y = 2;
 }
 
 message Response {
@@ -77,6 +76,8 @@ message Response {
 message Config {
     optional float cursor_speed = 1;
     optional float cursor_acceleration = 2;
+    optional float scroll_speed = 3;
+    optional float scroll_acceleration = 4;
 }
 
 message Empty {}

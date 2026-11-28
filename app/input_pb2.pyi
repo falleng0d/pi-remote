@@ -2,8 +2,7 @@ from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
-from collections.abc import Iterable as _Iterable, Mapping as _Mapping
-from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
+from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Mapping, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
@@ -81,12 +80,12 @@ class MouseMove(_message.Message):
     def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., relative: bool = ...) -> None: ...
 
 class MouseScroll(_message.Message):
-    __slots__ = ("delta_x", "delta_y")
-    DELTA_X_FIELD_NUMBER: _ClassVar[int]
-    DELTA_Y_FIELD_NUMBER: _ClassVar[int]
-    delta_x: int
-    delta_y: int
-    def __init__(self, delta_x: _Optional[int] = ..., delta_y: _Optional[int] = ...) -> None: ...
+    __slots__ = ("x", "y")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    x: float
+    y: float
+    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ...) -> None: ...
 
 class Response(_message.Message):
     __slots__ = ("message",)
@@ -95,12 +94,16 @@ class Response(_message.Message):
     def __init__(self, message: _Optional[str] = ...) -> None: ...
 
 class Config(_message.Message):
-    __slots__ = ("cursor_speed", "cursor_acceleration")
+    __slots__ = ("cursor_speed", "cursor_acceleration", "scroll_speed", "scroll_acceleration")
     CURSOR_SPEED_FIELD_NUMBER: _ClassVar[int]
     CURSOR_ACCELERATION_FIELD_NUMBER: _ClassVar[int]
+    SCROLL_SPEED_FIELD_NUMBER: _ClassVar[int]
+    SCROLL_ACCELERATION_FIELD_NUMBER: _ClassVar[int]
     cursor_speed: float
     cursor_acceleration: float
-    def __init__(self, cursor_speed: _Optional[float] = ..., cursor_acceleration: _Optional[float] = ...) -> None: ...
+    scroll_speed: float
+    scroll_acceleration: float
+    def __init__(self, cursor_speed: _Optional[float] = ..., cursor_acceleration: _Optional[float] = ..., scroll_speed: _Optional[float] = ..., scroll_acceleration: _Optional[float] = ...) -> None: ...
 
 class Empty(_message.Message):
     __slots__ = ()
